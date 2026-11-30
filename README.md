@@ -18,8 +18,11 @@ Sin claves de API de pago. Usa el RDAP público
 (`https://rdap.org/domain/<dominio>`): un 404 significa que el dominio no
 está registrado (disponible); un 200 significa registrado, y se muestran el
 registrador y la fecha de expiración cuando el RDAP las trae. Si el RDAP no
-responde, se confirma con DNS-over-HTTPS de Cloudflare. El .cu se registra
-por un proceso distinto (NIC Cuba): su chequeo es solo orientativo.
+responde, se confirma con DNS-over-HTTPS de Cloudflare. Cuando el DNS no
+deja claro si el dominio existe, se hace una prueba web (GET a https:// y
+luego a http://): cualquier respuesta confirma que está registrado. El .cu
+no publica RDAP: se comprueba por DNS y por web, y su resultado es solo
+orientativo.
 
 ## Desarrollo local
 

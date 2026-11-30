@@ -1,5 +1,6 @@
-// Chequeo de disponibilidad de dominios con RDAP público + respaldo DNS-over-HTTPS.
-// Sin claves de API ni secretos. Corre en las rutas API de Next.js (serverless).
+// Chequeo de disponibilidad de dominios con RDAP público + respaldo DNS-over-HTTPS
+// + prueba web (HTTP/HTTPS). Sin claves de API ni secretos. Corre en las rutas
+// API de Next.js (serverless).
 //
 // Orden por dominio:
 //   1. rdap.org (redirecciona al servidor RDAP del TLD) con User-Agent de navegador
@@ -8,7 +9,11 @@
 //      (https://data.iana.org/rdap/dns.json). Algunos TLD (.io, .co) no están
 //      en el bootstrap y dependen de rdap.org.
 //   3. DNS-over-HTTPS de Cloudflare.
-// El .cu no publica RDAP: se comprueba solo por DNS y el resultado es orientativo.
+//   4. Prueba web: GET a https:// y luego http://. Cualquier respuesta HTTP
+//      confirma que el dominio está registrado (algo responde por ese nombre).
+//      Solo se usa cuando el DNS no deja claro si existe o no.
+// El .cu no publica RDAP: se comprueba por DNS y, si el DNS no decide, por web;
+// el resultado sigue siendo orientativo.
 
 export type DomainStatus = "available" | "registered" | "unknown";
 
@@ -17,13 +22,14 @@ export interface CheckResult {
   status: DomainStatus;
   registrar?: string;
   expiresAt?: string | null;
-  source: "rdap" | "doh" | "none";
+  source: "rdap" | "doh" | "http" | "none";
   /** Aclaración para el usuario (p. ej. el caso especial del .cu). */
   note?: string;
 }
 
 const RDAP_TIMEOUT_MS = 5000;
 const DOH_TIMEOUT_MS = 5000;
+const HTTP_TIMEOUT_MS = 3000;
 const BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json";
 const BOOTSTRAP_TTL_MS = 60 * 60 * 1000;
 
@@ -185,8 +191,38 @@ const CU_NOTE =
   "El .cu se registra por un proceso distinto (NIC Cuba); este chequeo es solo orientativo, no una confirmación de registro.";
 
 /**
- * Comprueba un dominio: rdap.org, luego RDAP directo del TLD y por último DNS.
- * El .cu no publica RDAP, así que va directo a DNS con su nota orientativa.
+ * Prueba web: GET a https:// y luego a http://. Cualquier respuesta HTTP
+ * (200, 404, 403…) confirma que algo responde por ese nombre y por tanto el
+ * dominio está registrado. Sin respuesta (DNS, conexión o tiempo agotado) es
+ * null: no prueba nada, porque un dominio puede estar registrado sin tener web.
+ */
+async function checkViaHttp(domain: string): Promise<CheckResult | null> {
+  for (const scheme of ["https", "http"]) {
+    const { signal, done } = withTimeout(HTTP_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${scheme}://${domain}/`, {
+        method: "GET",
+        headers: { "User-Agent": BROWSER_UA },
+        redirect: "follow",
+        signal,
+        cache: "no-store",
+      });
+      // Llegó una respuesta HTTP: el dominio existe y tiene algo detrás.
+      return { domain, status: "registered", source: "http" };
+    } catch {
+      // Sin respuesta por este esquema: probar el otro.
+    } finally {
+      done();
+    }
+  }
+  return null;
+}
+
+/**
+ * Comprueba un dominio: rdap.org, luego RDAP directo del TLD, luego DNS y,
+ * si el DNS no deja claro si existe, prueba web (HTTP/HTTPS).
+ * El .cu no publica RDAP, así que va directo a DNS y luego a la prueba web,
+ * con su nota orientativa.
  */
 export async function checkDomain(domain: string): Promise<CheckResult> {
   const tld = (domain.split(".").pop() ?? "").toLowerCase();
@@ -202,6 +238,19 @@ export async function checkDomain(domain: string): Promise<CheckResult> {
   }
 
   const doh = await checkViaDoh(domain);
+  if (doh && doh.status !== "unknown") {
+    return tld === "cu" ? { ...doh, note: CU_NOTE } : doh;
+  }
+
+  // El DNS no decidió (sin registro A, o no respondió): la prueba web sí
+  // puede confirmar que el dominio está registrado.
+  const viaHttp = await checkViaHttp(domain);
+  if (viaHttp) {
+    return tld === "cu"
+      ? { ...viaHttp, note: "Confirmado por respuesta web; el .cu no tiene RDAP oficial." }
+      : viaHttp;
+  }
+
   if (doh) {
     return tld === "cu" ? { ...doh, note: CU_NOTE } : doh;
   }
